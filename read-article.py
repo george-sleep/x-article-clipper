@@ -11,6 +11,7 @@ Prints title and body text. Exits non-zero if the post has no article.
 import json
 import re
 import sys
+import time
 import urllib.request
 
 UA = {"User-Agent": "Mozilla/5.0 (compatible; muse-xkit-article/1.0)"}
@@ -25,15 +26,38 @@ def parse(arg):
         return m.group(1), m.group(2)
     raise SystemExit(f"无法解析帖子链接: {arg}（需要 x.com/<user>/status/<id>）")
 
+def fetch_bytes(url, timeout=30, tries=5):
+    """GET with retry: large FxEmbed responses sometimes truncate
+    mid-body (http.client.IncompleteRead) on some network paths
+    (e.g. behind certain proxies, where urllib reads get cut but
+    requests/curl pass). Uses requests when available, else urllib."""
+    last = None
+    for attempt in range(tries):
+        try:
+            try:
+                import requests
+            except ImportError:
+                requests = None
+            if requests is not None:
+                resp = requests.get(url, headers=UA, timeout=timeout)
+                resp.raise_for_status()
+                return resp.content
+            req = urllib.request.Request(url, headers=UA)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception as exc:  # IncompleteRead, URLError, timeout...
+            last = exc
+            if attempt < tries - 1:
+                time.sleep(2 * (attempt + 1))
+    raise last
+
 
 def main():
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     user, sid = parse(sys.argv[1])
     url = f"https://api.fxtwitter.com/{user}/status/{sid}"
-    req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.load(resp)
+    data = json.loads(fetch_bytes(url))
     tweet = data.get("tweet") or {}
     article = tweet.get("article")
     if not article:

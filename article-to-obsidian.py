@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 from datetime import date
 
@@ -32,17 +33,38 @@ def parse(arg):
         return m.group(1), m.group(2)
     raise SystemExit(f"无法解析帖子链接: {arg}（需要 x.com/<user>/status/<id>）")
 
+def fetch_bytes(url, timeout=30, tries=5):
+    """GET with retry: large FxEmbed responses sometimes truncate
+    mid-body (http.client.IncompleteRead) on some network paths
+    (e.g. behind certain proxies, where urllib reads get cut but
+    requests/curl pass). Uses requests when available, else urllib."""
+    last = None
+    for attempt in range(tries):
+        try:
+            try:
+                import requests
+            except ImportError:
+                requests = None
+            if requests is not None:
+                resp = requests.get(url, headers=UA, timeout=timeout)
+                resp.raise_for_status()
+                return resp.content
+            req = urllib.request.Request(url, headers=UA)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception as exc:  # IncompleteRead, URLError, timeout...
+            last = exc
+            if attempt < tries - 1:
+                time.sleep(2 * (attempt + 1))
+    raise last
+
 
 def fetch_json(url):
-    req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.load(resp)
+    return json.loads(fetch_bytes(url))
 
 
 def download(url, dest):
-    req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = resp.read()
+    data = fetch_bytes(url, timeout=60)
     with open(dest, "wb") as f:
         f.write(data)
     return len(data)
